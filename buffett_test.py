@@ -49,8 +49,8 @@ def setup_logging(log_level: str = "INFO"):
     )
 
 
-def get_market_stocks(sample_size: int = 10) -> List[str]:
-    """随机获取A股股票列表"""
+def get_market_stocks(sample_size: int = 10) -> List[Dict[str, str]]:
+    """随机获取A股股票列表（包含代码和名称）"""
     import akshare as ak
     import logging
 
@@ -66,21 +66,25 @@ def get_market_stocks(sample_size: int = 10) -> List[str]:
         df = ak.stock_info_a_code_name()
 
         if df is not None and not df.empty:
-            # 获取股票代码列（第一列通常是代码）
-            stock_codes = df.iloc[:, 0].tolist()
+            # 构建股票字典列表（包含代码和名称）
+            stock_list = []
+            for _, row in df.iterrows():
+                code = str(row.iloc[0]).strip()
+                name = str(row.iloc[1]).strip()
 
-            # 过滤掉ST股票
-            stock_codes = [code for code in stock_codes if 'ST' not in str(code)]
+                # 过滤掉ST股票
+                if 'ST' not in code and 'ST' not in name:
+                    stock_list.append({'code': code, 'name': name})
 
             # 随机抽样
-            if len(stock_codes) > sample_size:
-                stock_codes = random.sample(stock_codes, sample_size)
+            if len(stock_list) > sample_size:
+                stock_list = random.sample(stock_list, sample_size)
                 logger.info(f"从 {len(df)} 只A股中随机抽取 {sample_size} 只")
             else:
-                logger.info(f"A股总数量 {len(stock_codes)} 少于样本数 {sample_size}，使用全部股票")
+                logger.info(f"A股总数量 {len(stock_list)} 少于样本数 {sample_size}，使用全部股票")
 
-            logger.info(f"成功获取 {len(stock_codes)} 只A股股票")
-            return stock_codes
+            logger.info(f"成功获取 {len(stock_list)} 只A股股票")
+            return stock_list
         else:
             logger.error("获取A股列表失败")
             return []
@@ -90,8 +94,8 @@ def get_market_stocks(sample_size: int = 10) -> List[str]:
         return []
 
 
-def get_us_stocks_sample(sample_size: int = 10) -> List[str]:
-    """随机获取美股股票列表"""
+def get_us_stocks_sample(sample_size: int = 10) -> List[Dict[str, str]]:
+    """随机获取美股股票列表（包含代码和名称）"""
     import logging
 
     logger = logging.getLogger(__name__)
@@ -104,15 +108,72 @@ def get_us_stocks_sample(sample_size: int = 10) -> List[str]:
         # 美股热门股票池（巴菲特持仓 + 科技巨头 + 优质公司）
         us_stock_pool = [
             # 巴菲特持仓
-            'AAPL', 'BRK.B', 'AXP', 'KO', 'MCO', 'CVX', 'KHC', 'OXY', 'WFC', 'BAC',
-            'USB', 'TRV', 'LRCX', 'KR', 'GM', 'AEE', 'CB', 'MTB',
+            {'code': 'AAPL', 'name': 'Apple Inc.'},
+            {'code': 'BRK.B', 'name': 'Berkshire Hathaway'},
+            {'code': 'AXP', 'name': 'American Express'},
+            {'code': 'KO', 'name': 'Coca-Cola'},
+            {'code': 'MCO', 'name': "Moody's"},
+            {'code': 'CVX', 'name': 'Chevron'},
+            {'code': 'KHC', 'name': 'Kraft Heinz'},
+            {'code': 'OXY', 'name': 'Occidental Petroleum'},
+            {'code': 'WFC', 'name': 'Wells Fargo'},
+            {'code': 'BAC', 'name': 'Bank of America'},
+            {'code': 'USB', 'name': 'U.S. Bancorp'},
+            {'code': 'TRV', 'name': 'Travelers'},
+            {'code': 'LRCX', 'name': 'Lam Research'},
+            {'code': 'KR', 'name': 'Kroger'},
+            {'code': 'GM', 'name': 'General Motors'},
+            {'code': 'AEE', 'name': 'Ameren'},
+            {'code': 'CB', 'name': 'Chubb'},
+            {'code': 'MTB', 'name': 'M&T Bank'},
             # 科技巨头
-            'MSFT', 'GOOG', 'GOOGL', 'AMZN', 'META', 'NVDA', 'TSLA', 'AMD', 'INTC',
+            {'code': 'MSFT', 'name': 'Microsoft'},
+            {'code': 'GOOG', 'name': 'Alphabet Class C'},
+            {'code': 'GOOGL', 'name': 'Alphabet Class A'},
+            {'code': 'AMZN', 'name': 'Amazon'},
+            {'code': 'META', 'name': 'Meta Platforms'},
+            {'code': 'NVDA', 'name': 'NVIDIA'},
+            {'code': 'TSLA', 'name': 'Tesla'},
+            {'code': 'AMD', 'name': 'AMD'},
+            {'code': 'INTC', 'name': 'Intel'},
             # 其他优质公司
-            'COST', 'WMT', 'HD', 'MCD', 'NKE', 'DIS', 'NFLX', 'PYPL', 'V', 'MA',
-            'JPM', 'GS', 'MS', 'BLK', 'SCHW', 'ICE', 'C',
-            'JNJ', 'PG', 'UNH', 'LLY', 'PFE', 'MRK', 'ABT', 'TMO', 'DHR', 'BMY', 'AMGN',
-            'LIN', 'TMUS', 'SBUX', 'CMCSA', 'T', 'VZ', 'UNP', 'UPS', 'FDX'
+            {'code': 'COST', 'name': 'Costco'},
+            {'code': 'WMT', 'name': 'Walmart'},
+            {'code': 'HD', 'name': 'Home Depot'},
+            {'code': 'MCD', 'name': "McDonald's"},
+            {'code': 'NKE', 'name': 'Nike'},
+            {'code': 'DIS', 'name': 'Disney'},
+            {'code': 'NFLX', 'name': 'Netflix'},
+            {'code': 'PYPL', 'name': 'PayPal'},
+            {'code': 'V', 'name': 'Visa'},
+            {'code': 'MA', 'name': 'Mastercard'},
+            {'code': 'JPM', 'name': 'JPMorgan Chase'},
+            {'code': 'GS', 'name': 'Goldman Sachs'},
+            {'code': 'MS', 'name': 'Morgan Stanley'},
+            {'code': 'BLK', 'name': 'BlackRock'},
+            {'code': 'SCHW', 'name': 'Charles Schwab'},
+            {'code': 'ICE', 'name': 'Intercontinental Exchange'},
+            {'code': 'C', 'name': 'Citigroup'},
+            {'code': 'JNJ', 'name': 'Johnson & Johnson'},
+            {'code': 'PG', 'name': "Procter & Gamble"},
+            {'code': 'UNH', 'name': 'UnitedHealth'},
+            {'code': 'LLY', 'name': 'Eli Lilly'},
+            {'code': 'PFE', 'name': 'Pfizer'},
+            {'code': 'MRK', 'name': 'Merck'},
+            {'code': 'ABT', 'name': 'Abbott Laboratories'},
+            {'code': 'TMO', 'name': 'Thermo Fisher'},
+            {'code': 'DHR', 'name': 'Danaher'},
+            {'code': 'BMY', 'name': 'Bristol Myers Squibb'},
+            {'code': 'AMGN', 'name': 'Amgen'},
+            {'code': 'LIN', 'name': 'Linde'},
+            {'code': 'TMUS', 'name': 'T-Mobile US'},
+            {'code': 'SBUX', 'name': 'Starbucks'},
+            {'code': 'CMCSA', 'name': 'Comcast'},
+            {'code': 'T', 'name': 'AT&T'},
+            {'code': 'VZ', 'name': 'Verizon'},
+            {'code': 'UNP', 'name': 'Union Pacific'},
+            {'code': 'UPS', 'name': 'UPS'},
+            {'code': 'FDX', 'name': 'FedEx'}
         ]
 
         # 随机抽样
@@ -202,7 +263,9 @@ def main():
 
     us_stocks_count = 0
     a_stocks_count = 0
-    for code in stock_list:
+    for stock in stock_list:
+        # 兼容字典格式和字符串格式
+        code = stock['code'] if isinstance(stock, dict) else stock
         if is_us_stock(code):
             us_stocks_count += 1
         else:
@@ -223,7 +286,7 @@ def main():
 
     try:
         # 执行批量筛选
-        results, all_stocks_analyzed = service.filter_stocks(stock_list, filter_config)
+        results, all_stocks_analyzed, all_results = service.filter_stocks(stock_list, filter_config)
 
         # 即使没有符合标准的股票，也要推送
         logger.info(f"筛选完成，找到 {len(results)} 只符合条件的股票")
@@ -264,7 +327,8 @@ def main():
                 'us_stocks_count': us_stocks_count,
                 'total_count': len(stock_list)
             },
-            all_stocks_analyzed=all_stocks_analyzed  # 传递所有分析过的股票
+            all_stocks_analyzed=all_stocks_analyzed,  # 传递所有分析过的股票
+            all_results=all_results  # 传递所有分析结果（包括不符合条件的）
         )
 
         logger.info("")

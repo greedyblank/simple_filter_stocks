@@ -413,53 +413,84 @@ class BuffettFilterService:
 
     def filter_stocks(
         self,
-        stock_list: List[str],
+        stock_list: List,
         config: Optional[BuffettFilterConfig] = None
-    ) -> tuple[List[BuffettAnalysisResult], List[Dict[str, str]]]:
+    ) -> tuple[List[BuffettAnalysisResult], List[Dict], List[BuffettAnalysisResult]]:
         """
         批量筛选股票（含AI增强分析）
 
         Args:
-            stock_list: 股票代码列表
+            stock_list: 股票列表（可以是代码列表或字典列表）
+                       - 代码列表: ['600519', 'AAPL', ...]
+                       - 字典列表: [{'code': '600519', 'name': '贵州茅台'}, ...]
             config: 筛选配置
 
         Returns:
-            (符合条件的股票列表, 所有分析过的股票记录列表)
+            (符合条件的股票列表, 所有分析过的股票记录列表, 所有分析结果按得分排序)
             - 符合条件的股票按得分降序排列
-            - 股票记录格式: [{'code': '代码', 'name': '名称', 'market': 'A股/美股'}, ...]
+            - 股票记录格式: [{'code': '代码', 'name': '名称', 'market': 'A股/美股', 'score': 得分}, ...]
+            - 所有分析结果: 包含不符合条件的，按得分降序排列
         """
         if config is None:
             config = BuffettFilterConfig()
 
         results = []
+        all_results = []  # 记录所有分析结果（包括不符合条件的）
         all_stocks_analyzed = []  # 记录所有分析过的股票
         total = len(stock_list)
 
         logger.info(f"[巴菲特筛选] 开始批量筛选 {total} 只股票...")
 
-        for i, code in enumerate(stock_list, 1):
-            # 先获取股票名称用于日志显示
-            stock_detail = self.get_stock_detail(code)
-            stock_name = stock_detail.name_cn if stock_detail else code
+        for i, stock in enumerate(stock_list, 1):
+            # 兼容两种格式：字符串（代码）或字典（代码+名称）
+            if isinstance(stock, str):
+                code = stock
+                stock_name = None
+            elif isinstance(stock, dict):
+                code = stock['code']
+                stock_name = stock.get('name', None)
+            else:
+                logger.warning(f"跳过无效的股票数据: {stock}")
+                continue
+
+            # 如果没有提供名称，尝试获取
+            if not stock_name:
+                stock_detail = self.get_stock_detail(code)
+                stock_name = stock_detail.name_cn if stock_detail else code
+            else:
+                # 如果提供了名称，也要获取完整信息（用于获取市值、PE等）
+                stock_detail = self.get_stock_detail(code)
+
             market = "美股" if self._is_us_stock(code) else "A股"
 
             logger.info(f"[进度] {i}/{total} 分析 {code} - {stock_name} ({market})...")
 
             result = self.analyze_stock(code, stock_name)
             if result is not None:
-                # 记录所有分析过的股票（使用前面获取的 stock_detail）
-                all_stocks_analyzed.append({
+                # 记录所有分析过的股票
+                stock_record = {
                     'code': code,
-                    'name': stock_name,
-                    'market': market
-                })
+                    'name': stock_name or code,  # 确保 name 非空
+                    'market': market,
+                    'score': result.overall_score
+                }
+                # 美股额外保存英文名
+                if market == "美股" and stock_detail:
+                    stock_record['name_en'] = stock_detail.name_en or stock_detail.name_cn or code
+                all_stocks_analyzed.append(stock_record)
+
+                # 记录所有分析结果
+                all_results.append(result)
 
                 # 检查是否符合筛选条件
                 if self._meets_criteria(result, config):
                     results.append(result)
                     logger.info(f"✓ {code} 符合条件: {result.rating.value} ({result.overall_score:.1f}分)")
+                else:
+                    logger.info(f"✗ {code} 不符合条件: {result.rating.value} ({result.overall_score:.1f}分)")
 
         # 按得分降序排序
+        all_results.sort(key=lambda x: x.overall_score, reverse=True)
         results.sort(key=lambda x: x.overall_score, reverse=True)
 
         # 限制结果数量
@@ -473,7 +504,7 @@ class BuffettFilterService:
             logger.info(f"[AI增强] 开始为 {len(results)} 只股票获取深度分析...")
             self._enhance_with_ai_analysis(results)
 
-        return results, all_stocks_analyzed
+        return results, all_stocks_analyzed, all_results
 
     def _is_us_stock(self, code: str) -> bool:
         """判断是否为美股"""
@@ -647,7 +678,8 @@ class BuffettFilterService:
         results: List[BuffettAnalysisResult],
         title: str = "巴菲特式价值投资筛选结果",
         scope_info: Optional[Dict[str, int]] = None,
-        all_stocks_analyzed: Optional[List[Dict[str, str]]] = None
+        all_stocks_analyzed: Optional[List[Dict]] = None,
+        all_results: Optional[List[BuffettAnalysisResult]] = None
     ) -> bool:
         """
         发送筛选结果通知
@@ -656,7 +688,8 @@ class BuffettFilterService:
             results: 筛选结果（可以为空，空时也会推送摘要）
             title: 通知标题
             scope_info: 筛选范围统计信息
-            all_stocks_analyzed: 所有分析过的股票记录 [{'code': '', 'name': '', 'market': ''}, ...]
+            all_stocks_analyzed: 所有分析过的股票记录 [{'code': '', 'name': '', 'market': '', 'score': 得分}, ...]
+            all_results: 所有分析结果（包括不符合条件的），按得分排序
 
         Returns:
             是否发送成功
@@ -693,7 +726,8 @@ class BuffettFilterService:
                 if a_stocks:
                     message += f"### A股 ({len(a_stocks)}只)\n\n"
                     for stock in a_stocks[:50]:  # 限制显示数量
-                        message += f"- {stock['code']} {stock['name']}\n"
+                        stock_name = stock.get('name') or stock['code']
+                        message += f"- {stock['code']} - {stock_name}\n"
                     if len(a_stocks) > 50:
                         message += f"... (还有{len(a_stocks) - 50}只)\n"
                     message += "\n"
@@ -701,7 +735,9 @@ class BuffettFilterService:
                 if us_stocks:
                     message += f"### 美股 ({len(us_stocks)}只)\n\n"
                     for stock in us_stocks[:50]:
-                        message += f"- {stock['code']} {stock['name']}\n"
+                        # 美股同时显示代码和英文名
+                        stock_name = stock.get('name') or stock.get('name_en') or stock['code']
+                        message += f"- {stock['code']} - {stock_name}\n"
                     if len(us_stocks) > 50:
                         message += f"... (还有{len(us_stocks) - 50}只)\n"
                     message += "\n"
@@ -718,6 +754,44 @@ class BuffettFilterService:
                 message += f"2. 资产负债率 ≤ {self.analyzer.MAX_DEBT_TO_EQUITY}% 或 有息负债/EBITDA < {self.analyzer.MAX_INTEREST_DEBT_TO_EBITDA}\n"
                 message += f"3. 经营现金流 ≥ 净利润（≥{self.analyzer.MIN_OCF_TO_NET_INCOME * 100:.0f}%），且自由现金流为正\n\n"
                 message += f"其他指标（毛利率、净利率、PE、PB等）仅作参考，在推送结果中展示\n\n"
+
+                # ========== 添加评分较高的股票推荐 ==========
+                if all_results and len(all_results) > 0:
+                    message += f"### 🏆 评分较高的股票（TOP 5）\n\n"
+                    top_stocks = all_results[:5]  # 取前5名
+                    for i, stock in enumerate(top_stocks, 1):
+                        # 从 all_stocks_analyzed 中查找市场信息
+                        market_info = next((s for s in (all_stocks_analyzed or []) if s['code'] == stock.code), None)
+                        market = market_info['market'] if market_info else "未知"
+
+                        message += f"**{i}. {stock.code} - {stock.name}** ({market})\n\n"
+                        message += f"- 综合评分: {stock.overall_score:.1f} 分\n"
+                        message += f"- 评级: {stock.rating.value}\n"
+                        message += f"- ROE: {stock.metrics.roe:.1f}%\n"
+                        message += f"- 毛利率: {stock.metrics.gross_margin:.1f}%\n"
+                        message += f"- 净利率: {stock.metrics.net_margin:.1f}%\n"
+                        message += f"- 资产负债率: {stock.metrics.debt_to_equity:.1f}%\n"
+
+                        # 显示未通过的原因
+                        failed_reasons = []
+                        if stock.metrics.roe < self.analyzer.MIN_ROE_5Y or not stock.metrics.consecutive_5y_roe_above_15:
+                            failed_reasons.append(f"ROE未达标(当前{stock.metrics.roe:.1f}%)")
+                        if stock.metrics.debt_to_equity > self.analyzer.MAX_DEBT_TO_EQUITY:
+                            if stock.metrics.interest_bearing_debt_to_ebitda > 0:
+                                if stock.metrics.interest_bearing_debt_to_ebitda >= self.analyzer.MAX_INTEREST_DEBT_TO_EBITDA:
+                                    failed_reasons.append(f"负债率过高")
+                            else:
+                                failed_reasons.append(f"负债率过高({stock.metrics.debt_to_equity:.1f}%)")
+                        if stock.metrics.operating_cash_flow_to_net_income < self.analyzer.MIN_OCF_TO_NET_INCOME:
+                            failed_reasons.append(f"现金流不足")
+                        if stock.metrics.free_cash_flow <= 0:
+                            failed_reasons.append(f"自由现金流为负")
+
+                        if failed_reasons:
+                            message += f"- ❌ 未通过: {'、'.join(failed_reasons)}\n"
+
+                        message += "\n"
+
                 message += f"### 💡 建议\n\n"
                 message += f"1. 适当降低筛选标准\n"
                 message += f"2. 扩大筛选样本范围\n"
