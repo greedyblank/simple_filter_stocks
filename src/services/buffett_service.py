@@ -783,6 +783,15 @@ class BuffettFilterService:
                         message += f"- 综合评分: {stock.overall_score:.1f} 分\n"
                         message += f"- 评级: {stock.rating.value}\n"
                         message += f"- ROE: {stock.metrics.roe:.1f}%\n"
+
+                        # 显示5年ROE历史
+                        if stock.metrics.roe_history:
+                            roe_history_str = ', '.join([
+                                f"{y}:{v:.1f}%" for y, v in sorted(stock.metrics.roe_history.items(), reverse=True)
+                            ])
+                            message += f"- 5年ROE: {roe_history_str}\n"
+                            message += f"- 连续5年≥15%: {'✅ 是' if stock.metrics.consecutive_5y_roe_above_15 else '❌ 否'}\n"
+
                         message += f"- 毛利率: {stock.metrics.gross_margin:.1f}%\n"
                         message += f"- 净利率: {stock.metrics.net_margin:.1f}%\n"
                         message += f"- 资产负债率: {stock.metrics.debt_to_equity:.1f}%\n"
@@ -790,7 +799,10 @@ class BuffettFilterService:
                         # 显示未通过的原因
                         failed_reasons = []
                         if stock.metrics.roe < self.analyzer.MIN_ROE_5Y or not stock.metrics.consecutive_5y_roe_above_15:
-                            failed_reasons.append(f"ROE未达标(当前{stock.metrics.roe:.1f}%)")
+                            if not stock.metrics.consecutive_5y_roe_above_15:
+                                failed_reasons.append(f"连续5年ROE未达标")
+                            else:
+                                failed_reasons.append(f"当前ROE未达标({stock.metrics.roe:.1f}%)")
                         if stock.metrics.debt_to_equity > self.analyzer.MAX_DEBT_TO_EQUITY:
                             if stock.metrics.interest_bearing_debt_to_ebitda > 0:
                                 if stock.metrics.interest_bearing_debt_to_ebitda >= self.analyzer.MAX_INTEREST_DEBT_TO_EBITDA:
@@ -831,7 +843,17 @@ class BuffettFilterService:
 
                     # ========== 硬性标准检查结果 ==========
                     message += f"✅ **硬性标准检查**\n\n"
-                    message += f"1. **连续5年ROE ≥ {self.analyzer.MIN_ROE_5Y}%**: {'✅ 通过' if result.metrics.consecutive_5y_roe_above_15 else '❌ 未通过'} (当前: {result.metrics.roe:.1f}%)\n"
+
+                    # 1. 连续5年ROE检查（显示历史数据）
+                    roe_status = '✅ 通过' if result.metrics.consecutive_5y_roe_above_15 else '❌ 未通过'
+                    message += f"1. **连续5年ROE ≥ {self.analyzer.MIN_ROE_5Y}%**: {roe_status}\n"
+                    if result.metrics.roe_history:
+                        roe_history_str = ', '.join([
+                            f"{y}:{v:.1f}%" for y, v in sorted(result.metrics.roe_history.items(), reverse=True)
+                        ])
+                        message += f"   - 历史ROE: {roe_history_str}\n"
+                    else:
+                        message += f"   - 当前ROE: {result.metrics.roe:.1f}%\n"
 
                     debt_status = "✅ 通过"
                     debt_detail = f"资产负债率: {result.metrics.debt_to_equity:.1f}%"
