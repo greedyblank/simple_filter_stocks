@@ -326,6 +326,21 @@ class BuffettFilterService:
                 inventory_turnover=financial_data.get('inventory_turnover', 0),
             )
 
+            # 检查连续5年ROE是否达标（仅A股，美股暂不支持）
+            if not is_us_stock:
+                fetcher = self._get_fetcher()
+                consecutive_roe_pass, roe_history = fetcher.check_consecutive_roe(
+                    stock_code,
+                    min_roe=self.analyzer.MIN_ROE_5Y,
+                    years=5
+                )
+                metrics.consecutive_5y_roe_above_15 = consecutive_roe_pass
+                metrics.roe_history = roe_history
+            else:
+                # 美股暂时使用当前ROE判断（后续可以扩展yfinance获取历史数据）
+                metrics.consecutive_5y_roe_above_15 = metrics.roe >= self.analyzer.MIN_ROE_5Y
+                metrics.roe_history = {}
+
             # 执行分析
             result = self.analyzer.analyze(stock_code, stock_name, metrics=metrics)
 

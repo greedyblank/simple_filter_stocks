@@ -110,6 +110,7 @@ class FinancialMetrics:
 
     # 巴菲特筛选关键指标
     consecutive_5y_roe_above_15: bool = False  # 连续5年ROE≥15%
+    roe_history: Dict[str, float] = field(default_factory=dict)  # 历史ROE数据 {'2024': 16.2, '2023': 15.8, ...}
 
 
 @dataclass
