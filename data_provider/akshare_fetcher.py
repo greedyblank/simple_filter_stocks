@@ -1649,6 +1649,120 @@ class AkshareFetcher(BaseFetcher):
             logger.error(f"[财务数据] 获取 {stock_code} 财务摘要失败: {e}")
             return None
 
+    def get_historical_roe(
+        self,
+        stock_code: str,
+        years: int = 5
+    ) -> Optional[Dict[str, float]]:
+        """
+        获取历史ROE数据（最近N年）
+
+        数据来源：ak.stock_financial_abstract()
+
+        Args:
+            stock_code: 股票代码
+            years: 获取的年数，默认5年
+
+        Returns:
+            字典格式：{'2024': 16.2, '2023': 15.8, '2022': 17.1, ...}
+            如果获取失败返回 None
+        """
+        import akshare as ak
+        import re
+        from datetime import datetime
+
+        try:
+            # 防封禁策略
+            self._set_random_user_agent()
+            self._enforce_rate_limit()
+
+            logger.info(f"[API调用] 获取 {stock_code} 历史{years}年ROE...")
+
+            # 获取财务摘要数据
+            df = ak.stock_financial_abstract(symbol=stock_code)
+
+            if df is None or df.empty:
+                logger.warning(f"[历史ROE] {stock_code} 未获取到财务数据")
+                return None
+
+            # 查找ROE行
+            roe_rows = df[df['指标'].str.contains('净资产收益率.*ROE', na=False, regex=True)]
+            if roe_rows.empty:
+                logger.warning(f"[历史ROE] {stock_code} 未找到ROE指标")
+                return None
+
+            roe_row = roe_rows.iloc[0]
+
+            # 提取年度列（格式：20241231, 20231231, ...）
+            # 只取年报数据（12月31日）
+            current_year = datetime.now().year
+            roe_history = {}
+
+            for year in range(current_year, current_year - years - 1, -1):
+                col_name = f"{year}1231"
+                if col_name in roe_row.index:
+                    val = roe_row[col_name]
+                    try:
+                        roe_val = float(val) if pd.notna(val) else None
+                        if roe_val is not None:
+                            roe_history[str(year)] = roe_val
+                    except:
+                        pass
+
+            if roe_history:
+                years_str = ', '.join([f"{y}:{v:.1f}%" for y, v in sorted(roe_history.items(), reverse=True)])
+                logger.info(f"[历史ROE] {stock_code} 获取成功: {years_str}")
+            else:
+                logger.warning(f"[历史ROE] {stock_code} 未找到有效的ROE数据")
+
+            return roe_history if roe_history else None
+
+        except Exception as e:
+            logger.error(f"[历史ROE] 获取 {stock_code} 历史ROE失败: {e}")
+            return None
+
+    def check_consecutive_roe(
+        self,
+        stock_code: str,
+        min_roe: float = 15.0,
+        years: int = 5
+    ) -> tuple[bool, Dict[str, float]]:
+        """
+        检查是否连续N年ROE达标
+
+        Args:
+            stock_code: 股票代码
+            min_roe: 最低ROE要求（百分比），默认15%
+            years: 连续年数要求，默认5年
+
+        Returns:
+            (是否达标, ROE历史数据)
+            - 达标条件：最近N年每年ROE都 >= min_roe
+        """
+        roe_history = self.get_historical_roe(stock_code, years + 1)  # 多取一年以防数据缺失
+
+        if not roe_history:
+            return False, {}
+
+        # 按年份降序排列，取最近N年
+        sorted_years = sorted(roe_history.keys(), reverse=True)[:years]
+
+        if len(sorted_years) < years:
+            logger.warning(f"[连续ROE检查] {stock_code} 只有{len(sorted_years)}年数据，不足{years}年")
+            return False, roe_history
+
+        # 检查每年是否达标
+        all_pass = True
+        for year in sorted_years:
+            if roe_history[year] < min_roe:
+                all_pass = False
+                break
+
+        status = "✅ 达标" if all_pass else "❌ 未达标"
+        logger.info(f"[连续ROE检查] {stock_code} 连续{years}年ROE≥{min_roe}%: {status}")
+
+        return all_pass, roe_history
+
 
 if __name__ == "__main__":
     # 测试代码
