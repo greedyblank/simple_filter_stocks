@@ -813,9 +813,10 @@ class BuffettFilterService:
                         # ========== 硬性标准3: 现金流 ==========
                         ocf_ratio = stock.metrics.operating_cash_flow_to_net_income
                         ocf_status = '✅' if ocf_ratio >= self.analyzer.MIN_OCF_TO_NET_INCOME else '❌'
-                        fcf_status = '✅' if stock.metrics.free_cash_flow > 0 else '❌'
+                        fcf_pass = stock.metrics.free_cash_flow > 0
+                        fcf_status = '✅' if fcf_pass else '❌'
                         message += f"- **经营现金流/净利润**: {ocf_ratio:.2f} (标准: ≥{self.analyzer.MIN_OCF_TO_NET_INCOME}) {ocf_status}\n"
-                        # 格式化现金流金额
+                        # 格式化现金流金额（总额）
                         def format_money(value):
                             if abs(value) >= 1e8:
                                 return f"{value/1e8:.2f}亿"
@@ -825,7 +826,9 @@ class BuffettFilterService:
                                 return f"{value:.2f}"
                         message += f"  - 经营现金流: {format_money(stock.metrics.operating_cash_flow)}\n"
                         message += f"  - 净利润: {format_money(stock.metrics.net_income)}\n"
-                        message += f"  - 自由现金流: {format_money(stock.metrics.free_cash_flow)} {fcf_status}\n"
+                        # 自由现金流显示为每股数据（单位：元/股）
+                        fcf_per_share = stock.metrics.free_cash_flow
+                        message += f"  - 每股自由现金流: {fcf_per_share:.2f}元/股 {fcf_status}\n"
 
                         # 参考指标
                         message += f"- **毛利率**: {stock.metrics.gross_margin:.1f}%\n"
@@ -920,8 +923,10 @@ class BuffettFilterService:
                     ocf_ratio_str = f"{result.metrics.operating_cash_flow_to_net_income:.2f}" if result.metrics.operating_cash_flow_to_net_income else "N/A"
                     ocf_status = "✅" if ocf_pass else "❌"
                     message += f"   - 经营现金流/净利润: {ocf_ratio_str} {ocf_status} (标准: ≥{self.analyzer.MIN_OCF_TO_NET_INCOME:.0f})\n"
+                    # 自由现金流显示为每股数据（单位：元/股）
+                    fcf_per_share = result.metrics.free_cash_flow
                     fcf_status = "✅ 正" if fcf_pass else "❌ 负/零"
-                    message += f"   - 自由现金流: {format_money(result.metrics.free_cash_flow)} {fcf_status}\n\n"
+                    message += f"   - 每股自由现金流: {fcf_per_share:.2f}元/股 {fcf_status}\n\n"
 
                     # ========== 参考指标 ==========
                     message += f"📊 **参考指标**\n\n"
