@@ -36,8 +36,10 @@ class StockDetail:
     name_en: str = ""  # 英文名称
     industry: str = ""  # 所属行业
     market_cap: float = 0.0  # 总市值（亿元）
+    total_mv: float = 0.0  # 总市值（元，原始值）
     price: float = 0.0  # 现价
     pe_ratio: float = 0.0  # 市盈率
+    pb_ratio: float = 0.0  # 市净率
     business_model: str = ""  # 商业模式
     website: str = ""  # 公司官网
 
@@ -137,6 +139,8 @@ class BuffettFilterService:
                     detail.name_cn = quote.name if quote.name else stock_code
                     detail.price = quote.price if quote.price else 0.0
                     detail.pe_ratio = quote.pe_ratio if quote.pe_ratio else 0.0
+                    detail.pb_ratio = quote.pb_ratio if quote.pb_ratio else 0.0
+                    detail.total_mv = quote.total_mv if quote.total_mv else 0.0
                     detail.market_cap = quote.total_mv / 100000000 if quote.total_mv else 0.0  # 转为亿元
             except:
                 pass
@@ -169,8 +173,10 @@ class BuffettFilterService:
                 name_en=stock_info.get('name_en', stock_code),
                 industry=stock_info.get('industry', '未知'),
                 market_cap=stock_info.get('market_cap', 0.0),
+                total_mv=stock_info.get('market_cap', 0.0) * 100000000,  # 转为元
                 price=stock_info.get('price', 0.0),
                 pe_ratio=stock_info.get('pe_ratio', 0.0),
+                pb_ratio=stock_info.get('pb_ratio', 0.0),
                 business_model=stock_info.get('business_summary', '')[:200] if stock_info.get('business_summary') else '',  # 截取前200字符
                 website=stock_info.get('website', '')
             )
@@ -784,9 +790,36 @@ class BuffettFilterService:
                         market_info = next((s for s in (all_stocks_analyzed or []) if s['code'] == stock.code), None)
                         market = market_info['market'] if market_info else "未知"
 
+                        # 获取股票详细信息（用于显示总市值、PE、PB等）
+                        detail = self.get_stock_detail(stock.code)
+
                         message += f"**{i}. {stock.code} - {stock.name}** ({market})\n\n"
-                        message += f"- 综合评分: {stock.overall_score:.1f} 分\n"
-                        message += f"- 评级: {stock.rating.value}\n"
+
+                        # 基本信息
+                        message += f"📌 **基本信息**\n\n"
+                        message += f"- **综合评分**: {stock.overall_score:.1f} 分\n"
+                        message += f"- **评级**: {stock.rating.value}\n"
+                        message += f"- **所属行业**: {detail.industry}\n"
+
+                        # 总市值（亿元）
+                        total_mv_yi = detail.total_mv / 1e8 if detail.total_mv else 0
+                        message += f"- **总市值**: {total_mv_yi:.2f} 亿元\n"
+
+                        # 股本（亿股）= 总市值 / 现价 / 100
+                        if detail.price and detail.price > 0 and detail.total_mv and detail.total_mv > 0:
+                            shares_yi = detail.total_mv / detail.price / 1e8
+                            message += f"- **总股本**: {shares_yi:.2f} 亿股\n"
+
+                        # 现价
+                        message += f"- **现价**: ¥{detail.price:.2f}\n"
+
+                        # 估值指标
+                        pe_str = f"{detail.pe_ratio:.1f}" if detail.pe_ratio and detail.pe_ratio > 0 else "N/A"
+                        pb_str = f"{detail.pb_ratio:.1f}" if detail.pb_ratio and detail.pb_ratio > 0 else "N/A"
+                        message += f"- **PE**: {pe_str}\n"
+                        message += f"- **PB**: {pb_str}\n"
+
+                        message += "\n"
 
                         # ========== 硬性标准1: ROE ==========
                         message += f"- **ROE**: {stock.metrics.roe:.1f}% (标准: ≥{self.analyzer.MIN_ROE_5Y}%)"
@@ -856,6 +889,8 @@ class BuffettFilterService:
                             message += f"- ❌ 未通过: {'、'.join(failed_reasons)}\n"
 
                         message += "\n"
+                        # 分隔线
+                        message += "---\n\n"
 
                 message += f"### 💡 建议\n\n"
                 message += f"1. 适当降低筛选标准\n"
@@ -876,8 +911,32 @@ class BuffettFilterService:
                     if detail.name_en:
                         message += f"- **英文名**: {detail.name_en}\n"
                     message += f"- **所属行业**: {detail.industry}\n"
-                    message += f"- **总市值**: {detail.market_cap:.0f} 亿元\n"
-                    message += f"- **现价**: ¥{detail.price:.2f}\n\n"
+
+                    # 总市值（亿元）
+                    total_mv_yi = detail.total_mv / 1e8 if detail.total_mv else 0
+                    message += f"- **总市值**: {total_mv_yi:.2f} 亿元\n"
+
+                    # 股本（亿股）= 总市值 / 现价 / 100
+                    if detail.price and detail.price > 0 and detail.total_mv and detail.total_mv > 0:
+                        shares_yi = detail.total_mv / detail.price / 1e8
+                        message += f"- **总股本**: {shares_yi:.2f} 亿股\n"
+
+                    # 现价
+                    message += f"- **现价**: ¥{detail.price:.2f}\n"
+
+                    # 估值指标
+                    pe_str = f"{detail.pe_ratio:.1f}" if detail.pe_ratio and detail.pe_ratio > 0 else "N/A"
+                    pb_str = f"{detail.pb_ratio:.1f}" if detail.pb_ratio and detail.pb_ratio > 0 else "N/A"
+                    message += f"- **PE**: {pe_str}\n"
+                    message += f"- **PB**: {pb_str}\n"
+
+                    # 每股自由现金流
+                    fcf_per_share = result.metrics.free_cash_flow
+                    fcf_status = "✅ 正" if fcf_per_share > 0 else "❌ 负/零"
+                    message += f"- **每股自由现金流**: {fcf_per_share:.2f}元/股 {fcf_status}\n\n"
+
+                    # 分隔线
+                    message += "---\n\n"
 
                     # ========== 硬性标准检查结果 ==========
                     message += f"✅ **硬性标准检查**\n\n"
@@ -922,11 +981,7 @@ class BuffettFilterService:
                     message += f"   - 净利润: {format_money(result.metrics.net_income)}\n"
                     ocf_ratio_str = f"{result.metrics.operating_cash_flow_to_net_income:.2f}" if result.metrics.operating_cash_flow_to_net_income else "N/A"
                     ocf_status = "✅" if ocf_pass else "❌"
-                    message += f"   - 经营现金流/净利润: {ocf_ratio_str} {ocf_status} (标准: ≥{self.analyzer.MIN_OCF_TO_NET_INCOME:.0f})\n"
-                    # 自由现金流显示为每股数据（单位：元/股）
-                    fcf_per_share = result.metrics.free_cash_flow
-                    fcf_status = "✅ 正" if fcf_pass else "❌ 负/零"
-                    message += f"   - 每股自由现金流: {fcf_per_share:.2f}元/股 {fcf_status}\n\n"
+                    message += f"   - 经营现金流/净利润: {ocf_ratio_str} {ocf_status} (标准: ≥{self.analyzer.MIN_OCF_TO_NET_INCOME:.0f})\n\n"
 
                     # ========== 参考指标 ==========
                     message += f"📊 **参考指标**\n\n"
