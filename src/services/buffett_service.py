@@ -324,6 +324,11 @@ class BuffettFilterService:
                 pb_ratio=financial_data.get('pb_ratio', 0),
                 asset_turnover=financial_data.get('asset_turnover', 0),
                 inventory_turnover=financial_data.get('inventory_turnover', 0),
+                # 现金流相关指标（巴菲特硬性标准）
+                operating_cash_flow=financial_data.get('operating_cash_flow', 0),
+                net_income=financial_data.get('net_income', 0),
+                free_cash_flow=financial_data.get('free_cash_flow', 0),
+                operating_cash_flow_to_net_income=financial_data.get('operating_cash_flow_to_net_income', 0),
             )
 
             # 检查连续5年ROE是否达标（仅A股，美股暂不支持）
@@ -782,19 +787,49 @@ class BuffettFilterService:
                         message += f"**{i}. {stock.code} - {stock.name}** ({market})\n\n"
                         message += f"- 综合评分: {stock.overall_score:.1f} 分\n"
                         message += f"- 评级: {stock.rating.value}\n"
-                        message += f"- ROE: {stock.metrics.roe:.1f}%\n"
+
+                        # ========== 硬性标准1: ROE ==========
+                        message += f"- **ROE**: {stock.metrics.roe:.1f}% (标准: ≥{self.analyzer.MIN_ROE_5Y}%)"
+                        if stock.metrics.roe < self.analyzer.MIN_ROE_5Y:
+                            message += " ❌"
+                        message += "\n"
 
                         # 显示5年ROE历史
                         if stock.metrics.roe_history:
                             roe_history_str = ', '.join([
                                 f"{y}:{v:.1f}%" for y, v in sorted(stock.metrics.roe_history.items(), reverse=True)
                             ])
-                            message += f"- 5年ROE: {roe_history_str}\n"
-                            message += f"- 连续5年≥15%: {'✅ 是' if stock.metrics.consecutive_5y_roe_above_15 else '❌ 否'}\n"
+                            message += f"  - 5年ROE: {roe_history_str}\n"
+                            consecutive_status = '✅ 通过' if stock.metrics.consecutive_5y_roe_above_15 else '❌ 未通过'
+                            message += f"  - 连续5年≥15%: {consecutive_status}\n"
 
-                        message += f"- 毛利率: {stock.metrics.gross_margin:.1f}%\n"
-                        message += f"- 净利率: {stock.metrics.net_margin:.1f}%\n"
-                        message += f"- 资产负债率: {stock.metrics.debt_to_equity:.1f}%\n"
+                        # ========== 硬性标准2: 负债 ==========
+                        debt_status = '✅' if stock.metrics.debt_to_equity <= self.analyzer.MAX_DEBT_TO_EQUITY else '❌'
+                        message += f"- **资产负债率**: {stock.metrics.debt_to_equity:.1f}% (标准: ≤{self.analyzer.MAX_DEBT_TO_EQUITY}%) {debt_status}\n"
+                        if stock.metrics.interest_bearing_debt_to_ebitda > 0:
+                            interest_debt_status = '✅' if stock.metrics.interest_bearing_debt_to_ebitda < self.analyzer.MAX_INTEREST_DEBT_TO_EBITDA else '❌'
+                            message += f"  - 有息负债/EBITDA: {stock.metrics.interest_bearing_debt_to_ebitda:.2f} (标准: <{self.analyzer.MAX_INTEREST_DEBT_TO_EBITDA}) {interest_debt_status}\n"
+
+                        # ========== 硬性标准3: 现金流 ==========
+                        ocf_ratio = stock.metrics.operating_cash_flow_to_net_income
+                        ocf_status = '✅' if ocf_ratio >= self.analyzer.MIN_OCF_TO_NET_INCOME else '❌'
+                        fcf_status = '✅' if stock.metrics.free_cash_flow > 0 else '❌'
+                        message += f"- **经营现金流/净利润**: {ocf_ratio:.2f} (标准: ≥{self.analyzer.MIN_OCF_TO_NET_INCOME}) {ocf_status}\n"
+                        # 格式化现金流金额
+                        def format_money(value):
+                            if abs(value) >= 1e8:
+                                return f"{value/1e8:.2f}亿"
+                            elif abs(value) >= 1e4:
+                                return f"{value/1e4:.2f}万"
+                            else:
+                                return f"{value:.2f}"
+                        message += f"  - 经营现金流: {format_money(stock.metrics.operating_cash_flow)}\n"
+                        message += f"  - 净利润: {format_money(stock.metrics.net_income)}\n"
+                        message += f"  - 自由现金流: {format_money(stock.metrics.free_cash_flow)} {fcf_status}\n"
+
+                        # 参考指标
+                        message += f"- **毛利率**: {stock.metrics.gross_margin:.1f}%\n"
+                        message += f"- **净利率**: {stock.metrics.net_margin:.1f}%\n"
 
                         # 显示未通过的原因
                         failed_reasons = []
@@ -810,7 +845,7 @@ class BuffettFilterService:
                             else:
                                 failed_reasons.append(f"负债率过高({stock.metrics.debt_to_equity:.1f}%)")
                         if stock.metrics.operating_cash_flow_to_net_income < self.analyzer.MIN_OCF_TO_NET_INCOME:
-                            failed_reasons.append(f"现金流不足")
+                            failed_reasons.append(f"现金流不足({stock.metrics.operating_cash_flow_to_net_income:.2f})")
                         if stock.metrics.free_cash_flow <= 0:
                             failed_reasons.append(f"自由现金流为负")
 
@@ -846,7 +881,7 @@ class BuffettFilterService:
 
                     # 1. 连续5年ROE检查（显示历史数据）
                     roe_status = '✅ 通过' if result.metrics.consecutive_5y_roe_above_15 else '❌ 未通过'
-                    message += f"1. **连续5年ROE ≥ {self.analyzer.MIN_ROE_5Y}%**: {roe_status}\n"
+                    message += f"**1. 连续5年ROE ≥ {self.analyzer.MIN_ROE_5Y}%**: {roe_status}\n"
                     if result.metrics.roe_history:
                         roe_history_str = ', '.join([
                             f"{y}:{v:.1f}%" for y, v in sorted(result.metrics.roe_history.items(), reverse=True)
@@ -855,19 +890,38 @@ class BuffettFilterService:
                     else:
                         message += f"   - 当前ROE: {result.metrics.roe:.1f}%\n"
 
+                    # 2. 负债检查（显示详细数据）
                     debt_status = "✅ 通过"
-                    debt_detail = f"资产负债率: {result.metrics.debt_to_equity:.1f}%"
                     if result.metrics.debt_to_equity > self.analyzer.MAX_DEBT_TO_EQUITY:
                         if result.metrics.interest_bearing_debt_to_ebitda > 0 and result.metrics.interest_bearing_debt_to_ebitda < self.analyzer.MAX_INTEREST_DEBT_TO_EBITDA:
                             debt_status = "✅ 通过"
-                            debt_detail = f"有息负债/EBITDA: {result.metrics.interest_bearing_debt_to_ebitda:.2f}"
                         else:
                             debt_status = "❌ 未通过"
-                    message += f"2. **负债检查**: {debt_status} ({debt_detail})\n"
+                    message += f"**2. 负债检查**: {debt_status}\n"
+                    message += f"   - 资产负债率: {result.metrics.debt_to_equity:.1f}% (标准: ≤{self.analyzer.MAX_DEBT_TO_EQUITY}%)\n"
+                    if result.metrics.interest_bearing_debt_to_ebitda > 0:
+                        message += f"   - 有息负债/EBITDA: {result.metrics.interest_bearing_debt_to_ebitda:.2f} (标准: <{self.analyzer.MAX_INTEREST_DEBT_TO_EBITDA})\n"
 
-                    ocf_status = "✅ 通过" if result.metrics.operating_cash_flow_to_net_income >= self.analyzer.MIN_OCF_TO_NET_INCOME else "❌ 未通过"
-                    fcf_status = "✅ 正" if result.metrics.free_cash_flow > 0 else "❌ 负"
-                    message += f"3. **现金流检查**: {ocf_status if ocf_status == fcf_status == '✅ 通过' else '❌ 未通过'} (经营现金流/净利润: {result.metrics.operating_cash_flow_to_net_income:.2f}, 自由现金流: {fcf_status})\n\n"
+                    # 3. 现金流检查（显示详细数据）
+                    ocf_pass = result.metrics.operating_cash_flow_to_net_income >= self.analyzer.MIN_OCF_TO_NET_INCOME
+                    fcf_pass = result.metrics.free_cash_flow > 0
+                    cash_flow_status = "✅ 通过" if (ocf_pass and fcf_pass) else "❌ 未通过"
+                    message += f"**3. 现金流检查**: {cash_flow_status}\n"
+                    # 格式化大数字（亿元）
+                    def format_money(value):
+                        if abs(value) >= 1e8:
+                            return f"{value/1e8:.2f}亿"
+                        elif abs(value) >= 1e4:
+                            return f"{value/1e4:.2f}万"
+                        else:
+                            return f"{value:.2f}"
+                    message += f"   - 经营现金流: {format_money(result.metrics.operating_cash_flow)}\n"
+                    message += f"   - 净利润: {format_money(result.metrics.net_income)}\n"
+                    ocf_ratio_str = f"{result.metrics.operating_cash_flow_to_net_income:.2f}" if result.metrics.operating_cash_flow_to_net_income else "N/A"
+                    ocf_status = "✅" if ocf_pass else "❌"
+                    message += f"   - 经营现金流/净利润: {ocf_ratio_str} {ocf_status} (标准: ≥{self.analyzer.MIN_OCF_TO_NET_INCOME:.0f})\n"
+                    fcf_status = "✅ 正" if fcf_pass else "❌ 负/零"
+                    message += f"   - 自由现金流: {format_money(result.metrics.free_cash_flow)} {fcf_status}\n\n"
 
                     # ========== 参考指标 ==========
                     message += f"📊 **参考指标**\n\n"

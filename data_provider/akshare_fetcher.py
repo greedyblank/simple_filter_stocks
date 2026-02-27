@@ -1590,6 +1590,22 @@ class AkshareFetcher(BaseFetcher):
             metrics['asset_turnover'] = 0.0  # 需要其他数据源
             metrics['inventory_turnover'] = 0.0  # 需要其他数据源
 
+            # ========== 现金流相关指标（巴菲特硬性标准） ==========
+            # 经营现金流量净额（单位：元）
+            metrics['operating_cash_flow'] = find_value('经营现金流量净额')
+            # 净利润（单位：元）
+            metrics['net_income'] = find_value('净利润')
+            # 每股企业自由现金流量（用于判断自由现金流正负）
+            fcf_per_share = find_value('每股企业自由现金流量')
+            # 自由现金流 = 每股自由现金流 * 总股本（简化处理，直接用每股值判断正负）
+            metrics['free_cash_flow'] = fcf_per_share  # 正值表示自由现金流为正
+
+            # 计算经营现金流/净利润比值
+            if metrics['net_income'] and metrics['net_income'] != 0:
+                metrics['operating_cash_flow_to_net_income'] = metrics['operating_cash_flow'] / metrics['net_income']
+            else:
+                metrics['operating_cash_flow_to_net_income'] = 0.0
+
             # 成长性指标（同比增长）
             metrics['revenue_growth'] = 0.0  # 数据中可能没有
             metrics['profit_growth'] = 0.0  # 数据中可能没有
@@ -1602,7 +1618,8 @@ class AkshareFetcher(BaseFetcher):
 
             logger.info(f"[财务数据] {stock_code} ROE={metrics['roe']:.1f}%, "
                        f"毛利率={metrics['gross_margin']:.1f}%, "
-                       f"净利率={metrics['net_margin']:.1f}%")
+                       f"净利率={metrics['net_margin']:.1f}%, "
+                       f"现金流/净利润={metrics['operating_cash_flow_to_net_income']:.2f}")
 
             return metrics
 
