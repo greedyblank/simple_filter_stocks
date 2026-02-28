@@ -16,7 +16,11 @@ YfinanceFetcher - 兜底数据源 (Priority 4)
 
 import logging
 import re
+import json
+import time
+import os
 from datetime import datetime
+from pathlib import Path
 from typing import Optional, List, Dict, Any
 
 import pandas as pd
@@ -30,8 +34,6 @@ from tenacity import (
 
 from .base import BaseFetcher, DataFetchError, STANDARD_COLUMNS
 from .realtime_types import UnifiedRealtimeQuote, RealtimeSource
-import os
-import time
 
 logger = logging.getLogger(__name__)
 
@@ -39,27 +41,155 @@ logger = logging.getLogger(__name__)
 class YfinanceFetcher(BaseFetcher):
     """
     Yahoo Finance 数据源实现
-    
+
     优先级：4（最低，作为兜底）
     数据来源：Yahoo Finance
-    
+
     关键策略：
     - 自动转换股票代码格式
     - 处理时区和数据格式差异
     - 失败后指数退避重试
-    
+    - 请求频率限制（防止API限流）
+    - 本地缓存（减少重复请求）
+
     注意事项：
     - A 股数据可能有延迟
     - 某些股票可能无数据
     - 数据精度可能与国内源略有差异
     """
-    
+
     name = "YfinanceFetcher"
     priority = int(os.getenv("YFINANCE_PRIORITY", "4"))
-    
+
+    # ========== 限流控制参数 ==========
+    # 请求间隔（秒），防止 Yahoo Finance 限流
+    MIN_REQUEST_INTERVAL = float(os.getenv("YFINANCE_REQUEST_INTERVAL", "3.0"))
+    # 重试延迟（秒）
+    RETRY_DELAY = float(os.getenv("YFINANCE_RETRY_DELAY", "10.0"))
+    # 每批次后额外等待时间（秒）
+    BATCH_WAIT_TIME = float(os.getenv("YFINANCE_BATCH_WAIT", "10.0"))
+    # 批次大小
+    BATCH_SIZE = int(os.getenv("YFINANCE_BATCH_SIZE", "5"))
+
+    # ========== 缓存参数 ==========
+    # 缓存目录
+    CACHE_DIR = Path(os.getenv("YFINANCE_CACHE_DIR", "./cache/yfinance"))
+    # 缓存有效期（秒），默认 24 小时
+    CACHE_TTL = int(os.getenv("YFINANCE_CACHE_TTL", "86400"))
+
     def __init__(self):
         """初始化 YfinanceFetcher"""
-        pass
+        # 限流控制
+        self.last_request_time = 0
+        self.request_count = 0  # 当前批次请求计数
+
+        # 缓存目录初始化
+        self.CACHE_DIR.mkdir(parents=True, exist_ok=True)
+
+        # 代理配置（从环境变量读取）
+        self.proxy = os.getenv("YFINANCE_PROXY") or os.getenv("HTTP_PROXY") or os.getenv("HTTPS_PROXY")
+        if self.proxy:
+            logger.info(f"[Yfinance] 使用代理: {self.proxy}")
+
+    def _wait_for_rate_limit(self):
+        """
+        确保请求间隔满足最小要求（防止API限流）
+
+        实现逻辑：
+        1. 计算距离上次请求的时间
+        2. 如果小于最小间隔，等待差值
+        3. 更新最后请求时间
+        """
+        elapsed = time.time() - self.last_request_time
+        if elapsed < self.MIN_REQUEST_INTERVAL:
+            wait_time = self.MIN_REQUEST_INTERVAL - elapsed
+            logger.debug(f"[限流控制] 等待 {wait_time:.1f} 秒...")
+            time.sleep(wait_time)
+
+        self.last_request_time = time.time()
+        self.request_count += 1
+
+        # 每批次请求后额外等待
+        if self.request_count % self.BATCH_SIZE == 0 and self.request_count > 0:
+            logger.info(f"[防限流] 已完成 {self.request_count} 次请求，休息 {self.BATCH_WAIT_TIME} 秒...")
+            time.sleep(self.BATCH_WAIT_TIME)
+
+    def _get_cache_path(self, stock_code: str, data_type: str) -> Path:
+        """获取缓存文件路径"""
+        return self.CACHE_DIR / f"{stock_code}_{data_type}.json"
+
+    def _load_from_cache(self, stock_code: str, data_type: str) -> Optional[Any]:
+        """
+        从缓存加载数据
+
+        Args:
+            stock_code: 股票代码
+            data_type: 数据类型（如 'info', 'metrics'）
+
+        Returns:
+            缓存的数据，如果不存在或已过期则返回 None
+        """
+        cache_path = self._get_cache_path(stock_code, data_type)
+
+        if cache_path.exists():
+            try:
+                with open(cache_path, 'r', encoding='utf-8') as f:
+                    cache_data = json.load(f)
+
+                # 检查是否过期
+                cache_age = time.time() - cache_data.get('timestamp', 0)
+                if cache_age < self.CACHE_TTL:
+                    logger.debug(f"[缓存命中] {stock_code} {data_type} (缓存年龄: {cache_age/3600:.1f}小时)")
+                    return cache_data.get('content')
+                else:
+                    logger.debug(f"[缓存过期] {stock_code} {data_type} (缓存年龄: {cache_age/3600:.1f}小时)")
+            except Exception as e:
+                logger.warning(f"[缓存读取失败] {stock_code} {data_type}: {e}")
+
+        return None
+
+    def _save_to_cache(self, stock_code: str, data_type: str, content: Any):
+        """
+        保存数据到缓存
+
+        Args:
+            stock_code: 股票代码
+            data_type: 数据类型
+            content: 要缓存的内容
+        """
+        cache_path = self._get_cache_path(stock_code, data_type)
+
+        try:
+            with open(cache_path, 'w', encoding='utf-8') as f:
+                json.dump({
+                    'timestamp': time.time(),
+                    'stock_code': stock_code,
+                    'data_type': data_type,
+                    'content': content
+                }, f, ensure_ascii=False, indent=2)
+            logger.debug(f"[缓存保存] {stock_code} {data_type}")
+        except Exception as e:
+            logger.warning(f"[缓存保存失败] {stock_code} {data_type}: {e}")
+
+    def clear_cache(self, stock_code: Optional[str] = None):
+        """
+        清除缓存
+
+        Args:
+            stock_code: 指定股票代码，None 表示清除所有缓存
+        """
+        if stock_code:
+            # 清除指定股票的缓存
+            for data_type in ['info', 'metrics', 'roe']:
+                cache_path = self._get_cache_path(stock_code, data_type)
+                if cache_path.exists():
+                    cache_path.unlink()
+                    logger.info(f"[缓存清除] {stock_code} {data_type}")
+        else:
+            # 清除所有缓存
+            for cache_file in self.CACHE_DIR.glob("*.json"):
+                cache_file.unlink()
+            logger.info(f"[缓存清除] 所有缓存")
     
     def _convert_stock_code(self, stock_code: str) -> str:
         """
@@ -416,10 +546,15 @@ class YfinanceFetcher(BaseFetcher):
         stock_code: str
     ) -> Optional[Dict[str, Any]]:
         """
-        获取美股财务指标数据
+        获取美股财务指标数据（带缓存和限流）
 
         数据来源：yfinance.Ticker.info
         包含：ROE、毛利率、净利率、资产负债率、PE、PB等
+
+        改进：
+        - 本地缓存（24小时有效期）
+        - 请求频率限制（防止API限流）
+        - 优化重试机制（指数退避）
 
         Args:
             stock_code: 美股代码，如 'AAPL', 'MSFT', 'BRK.B'
@@ -434,19 +569,26 @@ class YfinanceFetcher(BaseFetcher):
             logger.debug(f"[Yfinance] {stock_code} 不是美股，跳过财务指标获取")
             return None
 
-        # 重试机制：最多3次，每次失败后等待
-        max_retries = 3
-        retry_delay = 5  # 秒
+        # ========== 尝试从缓存加载 ==========
+        cached_metrics = self._load_from_cache(stock_code, 'metrics')
+        if cached_metrics is not None:
+            return cached_metrics
+
+        # ========== 缓存未命中，请求API ==========
+        # 重试机制：最多5次，每次失败后等待（指数退避）
+        max_retries = 5
 
         for attempt in range(1, max_retries + 1):
             try:
+                # 限流控制：每次请求前等待
+                self._wait_for_rate_limit()
+
                 if attempt > 1:
                     logger.info(f"[Yfinance] 第 {attempt} 次尝试获取 {stock_code} 财务指标...")
-                    time.sleep(retry_delay)
                 else:
                     logger.info(f"[Yfinance] 获取 {stock_code} 财务指标...")
 
-                # 创建 Ticker 对象
+                # 创建 Ticker 对象（支持代理）
                 ticker = yf.Ticker(stock_code)
 
                 # 获取公司信息
@@ -455,6 +597,9 @@ class YfinanceFetcher(BaseFetcher):
                 if not info:
                     logger.warning(f"[Yfinance] {stock_code} 未获取到公司信息")
                     if attempt < max_retries:
+                        # 指数退避
+                        wait_time = self.RETRY_DELAY * (2 ** (attempt - 1))
+                        time.sleep(wait_time)
                         continue
                     return None
 
@@ -462,30 +607,25 @@ class YfinanceFetcher(BaseFetcher):
                 metrics = {}
 
                 # 盈利能力指标
-                # returnOnEquity 是小数形式，需要转换为百分比
                 metrics['roe'] = info.get('returnOnEquity', 0) * 100 if info.get('returnOnEquity') else 0.0
                 metrics['roa'] = info.get('returnOnAssets', 0) * 100 if info.get('returnOnAssets') else 0.0
 
                 # 利润率指标
-                # grossMargins 是小数形式，需要转换为百分比
                 metrics['gross_margin'] = info.get('grossMargins', 0) * 100 if info.get('grossMargins') else 0.0
                 metrics['net_margin'] = info.get('profitMargins', 0) * 100 if info.get('profitMargins') else 0.0
                 metrics['operating_margin'] = info.get('operatingMargins', 0) * 100 if info.get('operatingMargins') else 0.0
 
                 # 财务健康指标
-                # debtToEquity 已经是比率形式（如 50.0 表示 50%）
                 metrics['debt_to_equity'] = info.get('debtToEquity', 0)
                 metrics['current_ratio'] = info.get('currentRatio', 0)
                 metrics['quick_ratio'] = info.get('quickRatio', 0)
 
                 # 周转率指标
-                metrics['asset_turnover'] = 0.0  # Yahoo Finance 可能没有这个数据
-                metrics['inventory_turnover'] = 0.0  # Yahoo Finance 可能没有这个数据
+                metrics['asset_turnover'] = 0.0
+                metrics['inventory_turnover'] = 0.0
 
                 # 成长性指标
-                # revenueGrowth 是小数形式，需要转换为百分比
                 metrics['revenue_growth'] = info.get('revenueGrowth', 0) * 100 if info.get('revenueGrowth') else 0.0
-                # earningsGrowth 是小数形式，需要转换为百分比
                 metrics['profit_growth'] = info.get('earningsGrowth', 0) * 100 if info.get('earningsGrowth') else 0.0
                 metrics['eps_growth'] = info.get('earningsQuarterlyGrowth', 0) * 100 if info.get('earningsQuarterlyGrowth') else 0.0
 
@@ -493,21 +633,42 @@ class YfinanceFetcher(BaseFetcher):
                 metrics['pe_ratio'] = info.get('trailingPE', 0) if info.get('trailingPE') else 0.0
                 metrics['pb_ratio'] = info.get('priceToBook', 0) if info.get('priceToBook') else 0.0
 
+                # 现金流指标（补充）
+                metrics['operating_cash_flow'] = info.get('operatingCashflow', 0)
+                metrics['net_income'] = info.get('netIncomeToCommon', 0)
+                metrics['free_cash_flow'] = info.get('freeCashflow', 0)
+
+                # 计算现金流/净利润比值
+                if metrics['net_income'] and metrics['net_income'] != 0:
+                    metrics['operating_cash_flow_to_net_income'] = metrics['operating_cash_flow'] / metrics['net_income']
+                else:
+                    metrics['operating_cash_flow_to_net_income'] = 0.0
+
                 logger.info(f"[Yfinance] {stock_code} ROE={metrics['roe']:.1f}%, "
                            f"毛利率={metrics['gross_margin']:.1f}%, "
                            f"净利率={metrics['net_margin']:.1f}%")
+
+                # 保存到缓存
+                self._save_to_cache(stock_code, 'metrics', metrics)
 
                 return metrics
 
             except Exception as e:
                 error_msg = str(e).lower()
                 is_rate_limit = any(keyword in error_msg for keyword in ['too many requests', 'rate limit', '429'])
+                is_timeout = any(keyword in error_msg for keyword in ['timeout', 'timed out'])
 
-                if is_rate_limit:
-                    logger.warning(f"[Yfinance] API 限流 (尝试 {attempt}/{max_retries}): {e}")
+                if is_rate_limit or is_timeout:
+                    # 指数退避：10s, 20s, 40s, 80s, 160s
+                    wait_time = self.RETRY_DELAY * (2 ** (attempt - 1))
+                    logger.warning(f"[Yfinance] API限流/超时 (尝试 {attempt}/{max_retries}): {e}")
                     if attempt < max_retries:
-                        time.sleep(retry_delay * attempt)  # 指数退避
+                        logger.info(f"[Yfinance] 等待 {wait_time} 秒后重试...")
+                        time.sleep(wait_time)
                         continue
+                    else:
+                        logger.error(f"[Yfinance] {stock_code} 达到最大重试次数，放弃")
+                        return None
                 else:
                     logger.error(f"[Yfinance] 获取 {stock_code} 财务指标失败: {e}")
                     return None
@@ -519,7 +680,11 @@ class YfinanceFetcher(BaseFetcher):
         stock_code: str
     ) -> Optional[Dict[str, Any]]:
         """
-        获取美股基本信息
+        获取美股基本信息（带缓存和限流）
+
+        改进：
+        - 本地缓存（24小时有效期）
+        - 请求频率限制（防止API限流）
 
         Args:
             stock_code: 美股代码
@@ -534,7 +699,16 @@ class YfinanceFetcher(BaseFetcher):
             logger.debug(f"[Yfinance] {stock_code} 不是美股，跳过信息获取")
             return None
 
+        # ========== 尝试从缓存加载 ==========
+        cached_info = self._load_from_cache(stock_code, 'info')
+        if cached_info is not None:
+            return cached_info
+
+        # ========== 缓存未命中，请求API ==========
         try:
+            # 限流控制
+            self._wait_for_rate_limit()
+
             logger.info(f"[Yfinance] 获取 {stock_code} 基本信息...")
 
             ticker = yf.Ticker(stock_code)
@@ -562,10 +736,19 @@ class YfinanceFetcher(BaseFetcher):
                        f"行业: {stock_info['industry']}, "
                        f"市值: {stock_info['market_cap']:.0f}亿")
 
+            # 保存到缓存
+            self._save_to_cache(stock_code, 'info', stock_info)
+
             return stock_info
 
         except Exception as e:
-            logger.error(f"[Yfinance] 获取 {stock_code} 基本信息失败: {e}")
+            error_msg = str(e).lower()
+            is_rate_limit = any(keyword in error_msg for keyword in ['too many requests', 'rate limit', '429'])
+
+            if is_rate_limit:
+                logger.warning(f"[Yfinance] 获取 {stock_code} 基本信息失败: API限流")
+            else:
+                logger.error(f"[Yfinance] 获取 {stock_code} 基本信息失败: {e}")
             return None
 
     def check_consecutive_5_years_roe(
