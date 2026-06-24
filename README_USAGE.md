@@ -2,88 +2,73 @@
 
 ## 🚀 快速启动
 
-### 方法 1：使用脚本（推荐）
+### 自定义股票筛选（推荐）
 
 ```bash
-cd /Users/yuhaitong/Documents/CCWorkspace/daily_stock_analysis/daily_stock_analysis
-./run_analysis.sh
+# 命令行指定股票
+python buffett_custom.py --stocks 600519,AAPL,000858
+
+# 带名称
+python buffett_custom.py --stocks 600519,AAPL --names "贵州茅台,Apple"
+
+# 从文件读取（stocks.txt，每行"代码"或"代码,名称"）
+python buffett_custom.py --file stocks.txt
+
+# 交互式输入
+python buffett_custom.py
 ```
 
-**优点：**
-- ✅ 自动设置代理
-- ✅ 自动打开报告
-- ✅ 无需记忆长命令
-
-### 方法 2：手动运行
+### 全市场抽样 / 测试
 
 ```bash
-cd /Users/yuhaitong/Documents/CCWorkspace/daily_stock_analysis/daily_stock_analysis
+python buffett_main.py    # A股 + 美股各抽 100 支
+python buffett_test.py    # 各抽 10 支（快速验证）
+```
 
-HTTP_PROXY=http://127.0.0.1:7897 \
-HTTPS_PROXY=http://127.0.0.1:7897 \
+### 配置代理（国内推荐）
+
+终端命令默认不走系统代理，需显式指定（端口换成你本地代理的实际端口）：
+
+```bash
+HTTP_PROXY=http://127.0.0.1:7897 HTTPS_PROXY=http://127.0.0.1:7897 \
 NO_PROXY="qyapi.weixin.qq.com,work.weixin.qq.com,open.feishu.cn,127.0.0.1,localhost" \
-python3 main.py
+python buffett_custom.py --file stocks.txt
 ```
+
+也可在 `.env` 中配置 `HTTP_PROXY` / `HTTPS_PROXY` / `YFINANCE_PROXY`，程序会自动读取。
+
+## 🔧 `buffett_custom.py` 参数
+
+| 参数 | 说明 |
+|------|------|
+| `--stocks` | 股票代码列表，逗号分隔 |
+| `--names` | 股票名称列表，逗号分隔（可选，与 `--stocks` 对应） |
+| `--file` | 从文件读取股票列表 |
+| `--min-score` | 覆盖最低综合得分 |
+| `--max-results` | 最多返回结果数 |
+| `--no-notify` | 仅生成报告，不推送 |
 
 ## 📊 查看结果
 
-### 1. 企业微信推送
-分析完成后会自动推送到企业微信群 📱
+- **推送**：分析完成后按 `.env` 配置推送到企业微信 / 飞书等
+- **报告文件**：`buffett_filter_report*.txt`、`reports/` 目录
+- **日志**：`buffett_filter*.log`
 
-### 2. 报告文件
-```bash
-# 打开报告目录
-open reports/
+## ⚙️ 配置与环境检查
 
-# 查看最新个股分析
-open reports/report_20260215.md
-
-# 查看最新大盘复盘
-open reports/market_review_20260215.md
-```
-
-### 3. 历史记录
-```bash
-# 查看数据库
-sqlite3 data/stock_analysis.db
-
-# 查看日志
-tail -100 logs/stock_analysis_20260215.log
-```
-
-## ⚙️ 配置定时任务
-
-编辑 `.env` 文件：
-```bash
-SCHEDULE_ENABLED=true
-SCHEDULE_TIME=18:00
-```
-
-## 🔄 更新配置
+关键配置项见 [README.md](README.md#️-配置说明)。检查环境是否就绪：
 
 ```bash
-# 编辑配置文件
-vim .env
-
-# 测试配置
-python3 test_env.py
-
-# 测试推送
-python3 test_env.py --notify
-
-# 测试 LLM
-HTTP_PROXY=http://127.0.0.1:7897 \
-HTTPS_PROXY=http://127.0.0.1:7897 \
-python3 test_env.py --llm
+python test_env.py            # 检查环境变量加载
+python test_env.py --notify   # 测试推送通道
+python test_env.py --llm      # 测试 AI（Gemini/OpenAI）连通性
 ```
 
 ## 📱 通知渠道
 
-已配置：
-- ✅ 企业微信：正常
-- ⚠️ 飞书：已注释（Webhook Token 无效）
+在 `.env` 中按需配置（可同时启用多个）：
 
-可配置：
-- 邮件：EMAIL_SENDER, EMAIL_PASSWORD
-- Telegram：TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
-- PushPlus：PUSHPLUS_TOKEN
+- 企业微信：`WECHAT_WEBHOOK_URL`
+- 飞书：`FEISHU_WEBHOOK_URL`
+- Telegram：`TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID`
+- 邮件：`EMAIL_SENDER` + `EMAIL_PASSWORD` + `EMAIL_RECEIVERS`
